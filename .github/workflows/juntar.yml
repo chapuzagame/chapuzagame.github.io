@@ -1,0 +1,51 @@
+name: Juntar contenido en main
+
+# Los agentes de la fábrica suben las piezas de redes en ramas (nunca hacen push a main). Las ramas que SOLO traen
+# vídeos e imágenes nuevos o cambiados en redes/<id>/ se juntan aquí solas en main (decisión del usuario, 18/12,
+# chapuzagame/estudio#78). Cualquier otra cosa (HTML, scripts, la demo, lo legal) se queda en su rama, con su Seguridad: OK.
+on:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: juntar-main
+  cancel-in-progress: false
+
+jobs:
+  juntar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Comprobar y juntar
+        env:
+          RAMA: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898+github-actions[bot]@users.noreply.github.com'
+          git fetch -q origin "$SHA"
+          if ! base=$(git merge-base origin/main "$SHA"); then echo "La rama $RAMA no sale de main: se queda en su rama."; exit 0; fi
+          cambios=$(git diff --name-only --diff-filter=AM "$base" "$SHA")
+          todos=$(git diff --name-only "$base" "$SHA")
+          [ -n "$todos" ] || { echo "Nada nuevo en $RAMA."; exit 0; }
+          fuera=$(printf '%s\n' "$todos" | grep -Ev '^redes/[a-z0-9-]+/[A-Za-z0-9._-]+\.(mp4|jpg|jpeg|png|webp|m4a|mp3)$' || true)
+          if git diff --raw "$base" "$SHA" | grep -q ' 120000 '; then fuera="(enlaces simbólicos)"; fi
+          if [ "$cambios" != "$todos" ] || [ -n "$fuera" ]; then
+            echo "La rama $RAMA trae algo más que piezas de redes nuevas; se queda en su rama:"; printf '%s\n' "$fuera" | sed 's/^/  /'; exit 0
+          fi
+          MSG="Junta $RAMA en main: solo piezas de redes (estudio#78)"
+          git merge --no-ff --no-edit -m "$MSG" -m "Rol: jefe" "$SHA" || { git merge --abort; echo "::error::Conflicto al juntar $RAMA"; exit 1; }
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            sleep 10; git fetch -q origin main
+            git merge --no-edit origin/main || { echo "::error::main ha cambiado y no se puede juntar"; exit 1; }
+          done
+          exit 1
